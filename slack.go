@@ -10,7 +10,9 @@ import (
 	"github.com/slack-go/slack"
 )
 
-func (b *Bot) SendMessageToSlack(sleep googlehealthgo.Sleep, roast string) error {
+// SendMessageToSlack posts the roast. If updateChannel/updateTS are set, the
+// existing message is edited instead. Returns the channel and ts of the message.
+func (b *Bot) SendMessageToSlack(sleep googlehealthgo.Sleep, roast string, updateChannel, updateTS string) (string, string, error) {
 	// prepare the msg
 
 	startTime := sleep.Interval.StartTime.Add(time.Duration(sleep.Interval.StartUTCOffset) * time.Second)
@@ -23,7 +25,7 @@ func (b *Bot) SendMessageToSlack(sleep googlehealthgo.Sleep, roast string) error
 	goal := os.Getenv("GOAL_HOURS")
 	goalFloat, err := strconv.ParseFloat(goal, 64)
 	if err != nil {
-		return fmt.Errorf("failed to parse GOAL_HOURS: %w", err)
+		return "", "", fmt.Errorf("failed to parse GOAL_HOURS: %w", err)
 	}
 	progressBar := ProgressBar(hours, goalFloat)
 
@@ -66,13 +68,20 @@ func (b *Bot) SendMessageToSlack(sleep googlehealthgo.Sleep, roast string) error
 		),
 	}
 
-	channelID := os.Getenv("SLACK_CHANNEL_ID")
-
-	_, _, _, err = b.SlackClient.SendMessage(channelID, slack.MsgOptionBlocks(blocks...))
-
-	if err != nil {
-		return fmt.Errorf("failed to send message to Slack: %w", err)
+	if updateTS != "" {
+		ch, ts, _, err := b.SlackClient.UpdateMessage(updateChannel, updateTS, slack.MsgOptionBlocks(blocks...))
+		if err != nil {
+			return "", "", fmt.Errorf("failed to update Slack message: %w", err)
+		}
+		return ch, ts, nil
 	}
 
-	return nil
+	channelID := os.Getenv("SLACK_CHANNEL_ID")
+
+	ch, ts, _, err := b.SlackClient.SendMessage(channelID, slack.MsgOptionBlocks(blocks...))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to send message to Slack: %w", err)
+	}
+
+	return ch, ts, nil
 }
