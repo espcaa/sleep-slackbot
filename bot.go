@@ -17,6 +17,19 @@ import (
 	"golang.org/x/oauth2/google"
 )
 
+// UpdateWindow is how long after the first post a session is re-checked for
+// changes (e.g. waking up briefly and going back to sleep).
+const UpdateWindow = 8 * time.Hour
+
+// SettleDelay is how long a session must have been over before the first post,
+// so a short wake-up in the night doesn't get roasted as if it were the end.
+const SettleDelay = 90 * time.Minute
+
+// IsSettled reports whether a session ended long enough ago to be posted.
+func IsSettled(end, now time.Time) bool {
+	return now.Sub(end) >= SettleDelay
+}
+
 type Bot struct {
 	Config        Config
 	Db            *sql.DB
@@ -41,6 +54,10 @@ func NewBot(config Config) (*Bot, error) {
 			duration INTEGER
 		);`)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := migrateDb(db); err != nil {
 		return nil, err
 	}
 
@@ -138,86 +155,89 @@ func (b *Bot) Tick() {
 	}
 
 	for _, pt := range res.DataPoints {
+		if pt.Sleep == nil {
+			continue
+		}
 		log.Printf("found sleep source with id: %v\n", pt.Name)
 
-		// check if it has been sent already
-		var exists bool
-		err := b.Db.QueryRow("SELECT EXISTS(SELECT 1 FROM sleep_logs_sent WHERE data_point_name = ?)", pt.Name).Scan(&exists)
+		rec, err := b.GetRecord(pt.Name)
 		if err != nil {
-			log.Printf("failed to check if sleep log has been sent: %v", err)
+			log.Printf("failed to look up sleep log: %v", err)
 			continue
 		}
 
-		if exists {
-			log.Printf("sleep log with id %v has already been sent. skipping.", pt.Name)
+		endTime := pt.Sleep.Interval.EndTime.UTC().Format(time.RFC3339)
+
+		if rec == nil && !IsSettled(pt.Sleep.Interval.EndTime, time.Now()) {
+			log.Printf("sleep log %v ended at %v, waiting %v before the first post", pt.Name, endTime, SettleDelay)
 			continue
+		}
+
+		if rec != nil {
+			// already posted: only re-check sessions we have a message for, inside
+			// the update window, whose end time changed (woke up, went back to sleep)
+			withinWindow := rec.MessageTS != "" && time.Since(time.Unix(rec.PostedAt, 0)) < UpdateWindow
+			if !withinWindow || rec.EndTime == endTime {
+				log.Printf("sleep log with id %v has already been sent and is unchanged. skipping.", pt.Name)
+				continue
+			}
+			log.Printf("sleep log %v changed (end %v -> %v), updating message", pt.Name, rec.EndTime, endTime)
 		}
 
 		// prepare the ai roast
-
-		sleepLog := MakeSleepLogData(pt.Sleep, *b)
+		sleepLog := MakeSleepLogData(pt.Name, pt.Sleep, *b)
 		sleepLogString, err := FormatSleepLog(sleepLog)
 		if err != nil {
 			sleepLogString = "failed to format sleep log"
 		}
 
-		systemPrompt := GetSystemPrompt()
-
 		messages := []AiMessage{
-			{
-				Role:    "system",
-				Content: systemPrompt,
-			},
-			{
-				Role:    "system",
-				Content: sleepLogString,
-			},
+			{Role: "system", Content: GetSystemPrompt()},
+			{Role: "system", Content: sleepLogString},
 		}
 
 		roast, err := b.AiClient.Complete(messages)
-
 		if err != nil {
 			log.Printf("failed to get ai roast: %v", err)
 			continue
 		}
-
 		roastContent := roast.GetContent()
-
 		log.Printf("roast for sleep log %v: %v", pt.Name, roastContent)
 
-		// send the roast to slack
-
-		err = b.SendMessageToSlack(*pt.Sleep, roastContent)
+		// post the roast, or edit the earlier one
+		var updCh, updTS string
+		postedAt := time.Now().Unix()
+		if rec != nil {
+			updCh, updTS, postedAt = rec.ChannelID, rec.MessageTS, rec.PostedAt
+		}
+		channelID, ts, err := b.SendMessageToSlack(*pt.Sleep, roastContent, updCh, updTS)
 		if err != nil {
 			log.Printf("failed to send message to slack: %v", err)
 			continue
 		}
-
 		log.Printf("sent roast for sleep log %v to slack", pt.Name)
 
 		efficiency, err := pt.Sleep.Summary.CalculateEfficiency()
-
 		if err != nil {
 			log.Printf("failed to calculate efficiency for sleep log %v: %v", pt.Name, err)
 			efficiency = 0
 		}
-
 		duration := pt.Sleep.Interval.EndTime.Sub(pt.Sleep.Interval.StartTime).Minutes()
 
-		// save the record in the database
 		record := DbSleepRecord{
 			DataPointName: pt.Name,
-			Date:          pt.Sleep.Interval.StartTime.Format("2006-01-02"),
+			Date:          LocalDate(pt.Sleep),
 			Efficiency:    int(efficiency),
 			Duration:      int(duration),
+			ChannelID:     channelID,
+			MessageTS:     ts,
+			PostedAt:      postedAt,
+			EndTime:       endTime,
 		}
-
-		err = b.SaveMinimalSleepLog(record)
-		if err != nil {
+		if err := b.SaveMinimalSleepLog(record); err != nil {
 			log.Printf("failed to save sleep log record: %v", err)
 			continue
 		}
-
 		log.Printf("saved sleep log record for %v", pt.Name)
 	}
 }

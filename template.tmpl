@@ -1,4 +1,4 @@
-Sleep log for: {{.Date}}
+Sleep log for the night starting on: {{.Date}}
 
 Duration: {{.Duration}}
 Efficiency: {{.Efficiency}}
@@ -21,11 +21,11 @@ Detailed and chronological breakdown of sleep stages:
 - Name: {{.Name}} (AWAKE/LIGHT/DEEP/REM)
   Start time: {{.StartTime}}
   End time: {{.EndTime}}
-  Duration: {{.DurationSeconds}}
+  Duration: {{.DurationSeconds}} seconds
 {{end}}
 
 Historic sleep info (minimal sleep records for personalized insights):
-{{range .History}}- {{.Date}}: sleep lasted {{.Duration}} and was {{.Efficiency}}% efficient.
+{{range .History}}- {{.Date}} (night starting that day): sleep lasted {{.Duration}} and was {{.Efficiency}}% efficient.
 {{end}}`
 
 ---

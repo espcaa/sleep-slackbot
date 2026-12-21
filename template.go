@@ -73,7 +73,7 @@ func GetSystemPrompt() string {
 	return systemPromptString
 }
 
-func MakeSleepLogData(sleep *googlehealthgo.Sleep, bot Bot) SleepLogData {
+func MakeSleepLogData(name string, sleep *googlehealthgo.Sleep, bot Bot) SleepLogData {
 
 	// build the complex stage info
 
@@ -90,7 +90,7 @@ func MakeSleepLogData(sleep *googlehealthgo.Sleep, bot Bot) SleepLogData {
 	// get history of the last 7 days
 
 	sevenDaysAgo := sleep.Interval.StartTime.Add(-7 * 24 * time.Hour)
-	records, err := bot.GetRecordsAfter(sevenDaysAgo.Format("2006-01-02"))
+	records, err := bot.GetRecordsAfter(sevenDaysAgo.Add(time.Duration(sleep.Interval.StartUTCOffset)*time.Second).Format("2006-01-02"), name)
 
 	if err != nil {
 		log.Printf("failed to get history records: %v", err)
@@ -100,7 +100,7 @@ func MakeSleepLogData(sleep *googlehealthgo.Sleep, bot Bot) SleepLogData {
 	for _, r := range records {
 		history = append(history, HistoryItem{
 			Date:       r.Date,
-			Duration:   fmt.Sprintf("%d", r.Duration),
+			Duration:   MinutesToHoursAndMinutes(r.Duration),
 			Efficiency: r.Efficiency,
 		})
 	}
@@ -133,7 +133,7 @@ func MakeSleepLogData(sleep *googlehealthgo.Sleep, bot Bot) SleepLogData {
 	minutes := int(totalDuration.Minutes()) % 60
 
 	return SleepLogData{
-		Date:                sleep.Interval.StartTime.Format("2006-01-02"),
+		Date:                LocalDate(sleep),
 		Duration:            fmt.Sprintf("%d hours and %d minutes", hours, minutes),
 		Efficiency:          fmt.Sprintf("%.0f%%", efficiency),
 		StartTime:           sleep.Interval.StartTime.Add(time.Duration(sleep.Interval.StartUTCOffset) * time.Second).Format("15:04"),
@@ -152,6 +152,12 @@ func MakeSleepLogData(sleep *googlehealthgo.Sleep, bot Bot) SleepLogData {
 		StageDetails: stageDetails,
 		History:      history,
 	}
+}
+
+// LocalDate is the date the sleep started in the user's local time zone
+// (the API times are UTC, which put late-night sleeps on the wrong day).
+func LocalDate(sleep *googlehealthgo.Sleep) string {
+	return sleep.Interval.StartTime.Add(time.Duration(sleep.Interval.StartUTCOffset) * time.Second).Format("2006-01-02")
 }
 
 func MinutesToHoursAndMinutes(minutes int) string {
